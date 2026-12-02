@@ -2,6 +2,22 @@
 
 All notable changes to `lettermint-php` will be documented in this file.
 
+## 3.4.0 - 2026-12-02
+
+### What's Changed
+
+* chore(deps): bump actions/create-github-app-token from 3.3.0 to 3.4.0 by @dependabot[bot] in https://github.com/lettermint/lettermint-php/pull/60
+* chore(deps): bump stefanzweifel/changelog-updater-action from 1.12.0 to 1.13.3 by @dependabot[bot] in https://github.com/lettermint/lettermint-php/pull/59
+* ci: add a ci job that sums up the pull request checks by @bjarn in https://github.com/lettermint/lettermint-php/pull/61
+* ci: turn off Composer's install blocking in CI by @bjarn in https://github.com/lettermint/lettermint-php/pull/62
+* feat: update team API tokens by @bjarn in https://github.com/lettermint/lettermint-php/pull/63
+* feat: upgrade and rotate the DKIM key of a domain by @bjarn in https://github.com/lettermint/lettermint-php/pull/64
+* feat: manage the custom tracking domain of a project by @bjarn in https://github.com/lettermint/lettermint-php/pull/65
+* feat: support inbound malware quarantine, unmatched action and complaint rate by @bjarn in https://github.com/lettermint/lettermint-php/pull/67
+* feat: manage the inbound rules of a route by @bjarn in https://github.com/lettermint/lettermint-php/pull/68
+
+**Full Changelog**: https://github.com/lettermint/lettermint-php/compare/3.3.0...3.4.0
+
 ## 3.3.0 - 2026-10-30
 
 ### What's Changed
