@@ -23,11 +23,17 @@ use Lettermint\Types\DomainDkimTransition;
 use Lettermint\Types\DomainDnsRecordData;
 use Lettermint\Types\DomainListData;
 use Lettermint\Types\DomainMutationResponse;
+use Lettermint\Types\InboundMalwareKind;
+use Lettermint\Types\InboundUnmatchedAction;
 use Lettermint\Types\ListProjectApiTokensResponse;
 use Lettermint\Types\ListTeamApiTokensResponse;
 use Lettermint\Types\ListTeamInvitesResponse;
+use Lettermint\Types\MessageData;
 use Lettermint\Types\MessageEventData;
+use Lettermint\Types\MessageEventType;
 use Lettermint\Types\MessageListData;
+use Lettermint\Types\MessageMalwareData;
+use Lettermint\Types\MessageMalwareDetectionData;
 use Lettermint\Types\MessageResponse;
 use Lettermint\Types\Operations;
 use Lettermint\Types\PendingSendMailResponse;
@@ -46,6 +52,7 @@ use Lettermint\Types\RouteData;
 use Lettermint\Types\RouteListData;
 use Lettermint\Types\SendMailResponse;
 use Lettermint\Types\SmtpCredentials;
+use Lettermint\Types\StatsTotalsData;
 use Lettermint\Types\SuppressedRecipientData;
 use Lettermint\Types\TeamApiToken;
 use Lettermint\Types\TeamApiTokenCreatedResponse;
@@ -173,6 +180,25 @@ function operationCalls(): array
     ];
 }
 
+/**
+ * Operations in the generated table whose SDK methods the next PR in this
+ * stack adds: the inbound rules of a route. That PR removes this list.
+ */
+const PENDING_OPERATIONS = [
+    'DELETE /routes/{routeId}/inbound-rules/{ruleId}',
+    'GET /routes/{routeId}/inbound-rules',
+    'PATCH /routes/{routeId}/inbound-rules/{ruleId}',
+    'POST /routes/{routeId}/inbound-rules',
+];
+
+/**
+ * @return list<string>
+ */
+function coveredOperations(): array
+{
+    return array_values(array_diff(array_keys(Operations::ALL), PENDING_OPERATIONS));
+}
+
 function responseFor(string $key): Response
 {
     $response = Operations::ALL[$key]['response'];
@@ -192,11 +218,12 @@ function responseFor(string $key): Response
 describe('operation coverage', function () {
     it('has an SDK method for every operation in the generated table', function () {
         $calls = array_keys(operationCalls());
-        $operations = array_keys(Operations::ALL);
+        $operations = coveredOperations();
         sort($calls);
         sort($operations);
         expect($calls)->toBe($operations)
-            ->and($operations)->toHaveCount(86);
+            ->and(Operations::ALL)->toHaveCount(90)
+            ->and(array_diff(PENDING_OPERATIONS, array_keys(Operations::ALL)))->toBe([]);
     });
 
     it('calls the operation with the right method, path, token and result type', function (string $key) {
@@ -230,7 +257,7 @@ describe('operation coverage', function () {
             default => expect($result)->toBeInstanceOf(ApiObject::class)
                 ->and(get_class($result))->toBe('Lettermint\\Types\\'.$type),
         };
-    })->with(array_keys(Operations::ALL));
+    })->with(coveredOperations());
 });
 
 describe('request bodies and options', function () {
@@ -1106,6 +1133,111 @@ describe('project tracking domain', function () {
             ->toThrow(LettermintConfigException::class, 'projects.trackingDomain.verify: projectId')
             ->and($api->requests)->toBeEmpty();
     })->with(['', '.', '..']);
+});
+
+const INBOUND_ROUTE = [
+    'id' => 'route_1', 'project_id' => 'project_1', 'slug' => 'incoming', 'name' => 'Incoming',
+    'route_type' => 'inbound', 'is_default' => false,
+    'inbound_spam_threshold' => 5,
+    'inbound_unmatched_action' => 'quarantine',
+    'inbound_quarantine_malware' => false,
+    'created_at' => '2026-12-01T09:00:00Z', 'updated_at' => '2026-12-01T09:00:00Z',
+];
+
+describe('inbound malware quarantine, unmatched action and complaint rate', function () {
+    it('sends the malware quarantine and the unmatched action when a route is created or updated', function () {
+        [$lettermint, $api] = client(fn (RecordedRequest $request) => json($request->method === 'POST' ? 201 : 200, ['data' => INBOUND_ROUTE, 'message' => 'Done.']));
+        $create = [
+            'name' => 'Incoming',
+            'route_type' => 'inbound',
+            'inbound_unmatched_action' => InboundUnmatchedAction::QUARANTINE,
+            'inbound_quarantine_malware' => false,
+        ];
+        $route = $lettermint->routes->create('project/1', $create)->data;
+        expect($route)->toBeInstanceOf(RouteData::class)
+            ->and($route->inbound_unmatched_action)->toBe(InboundUnmatchedAction::QUARANTINE)
+            ->and($route->inbound_quarantine_malware)->toBeFalse()
+            ->and($api->last()->method)->toBe('POST')
+            ->and($api->last()->url)->toBe(BASE_URL.'/projects/project%2F1/routes')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->rawBody)->toBe('{"name":"Incoming","route_type":"inbound","inbound_unmatched_action":"quarantine","inbound_quarantine_malware":false}');
+
+        $update = ['inbound_unmatched_action' => InboundUnmatchedAction::REJECT, 'inbound_quarantine_malware' => true];
+        $lettermint->routes->update('route/1', $update);
+        expect($api->last()->method)->toBe('PUT')
+            ->and($api->last()->url)->toBe(BASE_URL.'/routes/route%2F1')
+            ->and($api->last()->json())->toBe($update);
+
+        $nested = ['inbound_settings' => ['inbound_unmatched_action' => InboundUnmatchedAction::SPAM_FILTER, 'inbound_quarantine_malware' => true, 'inbound_spam_threshold' => 6]];
+        $lettermint->routes->update('route_1', $nested);
+        expect($api->last()->json())->toBe($nested);
+        $lettermint->routes->create('project_1', ['name' => 'Incoming', 'route_type' => 'inbound', ...$nested]);
+        expect($api->last()->json())->toBe(['name' => 'Incoming', 'route_type' => 'inbound', ...$nested]);
+
+        $lettermint->routes->update('route_1', ['name' => 'Renamed']);
+        expect($api->last()->rawBody)->toBe('{"name":"Renamed"}');
+    });
+
+    it('reads a route without the new settings', function () {
+        $route = INBOUND_ROUTE;
+        unset($route['inbound_unmatched_action'], $route['inbound_quarantine_malware']);
+        [$lettermint] = client(fn () => json(200, $route));
+        $result = $lettermint->routes->retrieve('route_1');
+        expect($result->inbound_unmatched_action)->toBeNull()
+            ->and($result->inbound_quarantine_malware)->toBeNull()
+            ->and($result->has('inbound_unmatched_action'))->toBeFalse();
+    });
+
+    it('reads the malware found in an inbound message', function () {
+        $message = [
+            'id' => 'message_1', 'type' => 'inbound', 'status' => 'quarantined',
+            'malware' => [
+                'signatures' => ['Win.Trojan.Agent-123', 'Some.Unknown.Name'],
+                'detections' => [
+                    ['signature' => 'Win.Trojan.Agent-123', 'kind' => 'trojan', 'platform' => 'win', 'family' => 'Agent'],
+                    ['signature' => 'Some.Unknown.Name', 'kind' => 'other', 'platform' => null, 'family' => null],
+                ],
+            ],
+        ];
+        [$lettermint] = client(fn () => json(200, $message));
+        $malware = $lettermint->messages->retrieve('message_1')->malware;
+        expect($malware)->toBeInstanceOf(MessageMalwareData::class)
+            ->and($malware?->signatures)->toBe(['Win.Trojan.Agent-123', 'Some.Unknown.Name'])
+            ->and($malware?->detections[0] ?? null)->toBeInstanceOf(MessageMalwareDetectionData::class)
+            ->and($malware?->detections[0]->kind ?? null)->toBe(InboundMalwareKind::TROJAN)
+            ->and($malware?->detections[0]->platform ?? null)->toBe('win')
+            ->and($malware?->detections[0]->family ?? null)->toBe('Agent')
+            ->and($malware?->detections[1]->kind ?? null)->toBe(InboundMalwareKind::OTHER)
+            ->and($malware?->detections[1]?->platform)->toBeNull()
+            ->and($malware?->detections[1]?->has('platform'))->toBeTrue()
+            ->and($malware?->toArray())->toBe($message['malware'])
+            ->and(MessageData::from(['id' => 'message_2'])->malware)->toBeNull()
+            ->and(MessageData::from(['id' => 'message_2'])->has('malware'))->toBeFalse();
+    });
+
+    it('reads the inbound_malware_detected message event', function () {
+        [$lettermint] = client(fn () => json(200, ['data' => [['message_id' => 'message_1', 'event' => 'inbound_malware_detected', 'tags' => [], 'timestamp' => '2026-12-01T09:00:00Z']], 'next_cursor' => null]));
+        $events = $lettermint->messages->events('message_1')->data;
+        expect($events[0] ?? null)->toBeInstanceOf(MessageEventData::class)
+            ->and($events[0]->event ?? null)->toBe(MessageEventType::INBOUND_MALWARE_DETECTED)
+            ->and(MessageEventType::VALUES)->toContain('inbound_malware_detected');
+    });
+
+    it('reads the complaint rate of the stats when it is set, null or absent', function (array $extra, float|int|null $rate, bool $present) {
+        $totals = ['sent' => 1000, 'delivered' => 990, 'hard_bounced' => 3, 'spam_complaints' => 2, 'opened' => null, 'clicked' => null, 'inbound' => ['received' => 0], ...$extra];
+        [$lettermint, $api] = client(fn () => json(200, ['from' => '2026-11-01', 'to' => '2026-11-30', 'totals' => $totals, 'daily' => []]));
+        $stats = $lettermint->stats->retrieve(['from' => '2026-11-01', 'to' => '2026-11-30']);
+        expect($stats->totals)->toBeInstanceOf(StatsTotalsData::class)
+            ->and($stats->totals->complaint_rate)->toBe($rate)
+            ->and($stats->totals->has('complaint_rate'))->toBe($present)
+            ->and($stats->totals->spam_complaints)->toBe(2)
+            ->and($api->last()->url)->toBe(BASE_URL.'/stats?from=2026-11-01&to=2026-11-30');
+    })->with([
+        'set' => [['complaint_rate' => 0.002], 0.002, true],
+        'zero' => [['complaint_rate' => 0], 0, true],
+        'null' => [['complaint_rate' => null], null, true],
+        'absent' => [[], null, false],
+    ]);
 });
 
 describe('query parameters', function () {
