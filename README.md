@@ -264,6 +264,7 @@ $project = $lettermint->projects->create(['name' => 'Production']);
 echo $project->api_token; // the new project's sending token, shown once
 
 $stats = $lettermint->stats->retrieve(['from' => '2026-10-01', 'to' => '2026-10-31']);
+echo $stats->totals->complaint_rate; // spam complaints per delivered email, or null
 $html = $lettermint->messages->html('message-id');
 ```
 
@@ -322,6 +323,19 @@ try {
     $outcome = is_array($e->body) ? ProjectTrackingDomainVerificationResponse::from($e->body) : null;
     // $outcome?->data->found_cname, $outcome?->data->temporary_error
 }
+```
+
+An inbound route quarantines a message in which the malware scanner finds malware, whatever its spam score; the message's `malware` lists the signatures that matched (`signatures`, and `detections` with the `kind`, `platform` and `family` of each). Set `inbound_quarantine_malware` to `false` on `routes->create()` or `routes->update()` to process such messages like any other; the `message.inbound` webhook still names the malware. `inbound_unmatched_action` decides what happens to messages that no inbound rule of the route matches: `spam_filter` (the default) lets the spam threshold decide, `quarantine` holds them and `reject` refuses them during the SMTP transaction:
+
+```php
+use Lettermint\Types\InboundUnmatchedAction;
+
+$lettermint->routes->update('route-id', [
+    'inbound_unmatched_action' => InboundUnmatchedAction::QUARANTINE,
+    'inbound_quarantine_malware' => true,
+]);
+
+$malware = $lettermint->messages->retrieve('message-id')->malware; // null when no malware was found
 ```
 
 `team->members->list()` and `iterate()` take `['filter' => ['project_id' => …]]` to return only the members who can access that project: members with access to all projects and members selected for it. `team->members->remove()` removes a member from the team; the Owner cannot be removed.

@@ -61,6 +61,15 @@ function lettermintTypeAssertions(Lettermint $lettermint): void
     assertType(PendingSendMailResponse::class, $lettermint->messages->resend('m', ['recipients' => ['a@example.test']], 'k'));
     assertType('string|null', $lettermint->messages->retrieve('m')->resent_from_message_id);
     assertType('string|null', $lettermint->routes->retrieve('r')->inbound_route_domain);
+    $route = $lettermint->routes->create('p', ['name' => 'Inbound', 'route_type' => 'inbound', 'inbound_unmatched_action' => 'reject', 'inbound_quarantine_malware' => false])->data;
+    assertType('string|null', $route->inbound_unmatched_action);
+    assertType('bool|null', $route->inbound_quarantine_malware);
+    $lettermint->routes->update('r', ['inbound_settings' => ['inbound_unmatched_action' => 'quarantine', 'inbound_quarantine_malware' => true]]);
+    $malware = $lettermint->messages->retrieve('m')->malware;
+    assertType('Lettermint\Types\MessageMalwareData|null', $malware);
+    assertType('list<string>|null', $malware?->signatures);
+    assertType('list<Lettermint\Types\MessageMalwareDetectionData>|null', $malware?->detections);
+    assertType('float|int|null', $lettermint->stats->retrieve(['from' => '2026-11-01', 'to' => '2026-11-30'])->totals->complaint_rate);
     assertType(RetryWebhookDeliveryResponse::class, $lettermint->webhooks->deliveries->retry('w', 'd'));
     assertType('string', $lettermint->webhooks->deliveries->retry('w', 'd')->delivery_id);
     assertType('string|null', $lettermint->webhooks->deliveries->retrieve('w', 'd')->next_retry_at);
