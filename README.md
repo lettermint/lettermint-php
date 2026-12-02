@@ -277,6 +277,7 @@ $html = $lettermint->messages->html('message-id');
 | `projects->trackingDomain` | `retrieve`, `update`, `delete`, `verify` |
 | `projects->apiTokens` | `list($projectId)`, `iterate($projectId)`, `create($projectId, …)`, `delete($projectId, $tokenId)` |
 | `routes` | `list($projectId)`, `iterate($projectId)`, `create($projectId, …)`, `retrieve`, `update`, `delete`, `verifyInboundDomain` |
+| `routes->inboundRules` | `list($routeId)`, `create($routeId, …)`, `update($routeId, $ruleId, …)`, `delete($routeId, $ruleId)` |
 | `stats` | `retrieve` |
 | `suppressions` | `list`, `iterate`, `create`, `delete` |
 | `team` | `retrieve`, `update`, `usage`, `roles`, `retrieveRole`, `createRole`, `updateRole`, `deleteRole`, `duplicateRole` |
@@ -336,6 +337,23 @@ $lettermint->routes->update('route-id', [
 ]);
 
 $malware = $lettermint->messages->retrieve('message-id')->malware; // null when no malware was found
+```
+
+`routes->inboundRules` manages the inbound rules of an inbound route. A rule allows, quarantines or rejects the email of a list of senders, each an email address or a domain (which also covers its subdomains). The rules are checked in order, and the first rule that matches the From address of a message decides it; messages that no rule matches follow the route's `inbound_unmatched_action`. `allow` skips the spam threshold, but only for senders that pass DMARC, or aligned DKIM or SPF. `reject` refuses the message during the SMTP transaction with a 550 reply; it is not stored or billed. A route has up to 50 rules and 1,000 senders together. `create()` adds a rule below the others unless you give a `position`; `update()` changes only the fields you send, and `senders` replaces the rule's senders. A sender can be in only one rule with the same action; a duplicate throws a `ValidationException` (422):
+
+```php
+use Lettermint\Types\InboundRuleAction;
+
+$rule = $lettermint->routes->inboundRules->create('route-id', [
+    'action' => InboundRuleAction::ALLOW,
+    'senders' => ['partner.example', 'ceo@client.example'],
+])->data;
+
+$lettermint->routes->inboundRules->update('route-id', $rule->id, ['position' => 1]);
+foreach ($lettermint->routes->inboundRules->list('route-id')->data as $rule) {
+    echo $rule->position, ' ', $rule->action, ' ', count($rule->senders), PHP_EOL;
+}
+$lettermint->routes->inboundRules->delete('route-id', $rule->id);
 ```
 
 `team->members->list()` and `iterate()` take `['filter' => ['project_id' => …]]` to return only the members who can access that project: members with access to all projects and members selected for it. `team->members->remove()` removes a member from the team; the Owner cannot be removed.
