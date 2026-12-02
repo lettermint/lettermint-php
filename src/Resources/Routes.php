@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lettermint\Resources;
 
 use Generator;
+use Lettermint\Internal\Transport;
 use Lettermint\Types\InboundDomainVerificationResponse;
 use Lettermint\Types\ListRoutesResponse;
 use Lettermint\Types\MessageResponse;
@@ -22,6 +23,18 @@ use Lettermint\Types\RouteMutationResponse;
  */
 final class Routes extends Resource
 {
+    /** Inbound rules of a route. */
+    public readonly InboundRules $inboundRules;
+
+    /**
+     * @internal Use $lettermint->routes.
+     */
+    public function __construct(Transport $transport)
+    {
+        parent::__construct($transport);
+        $this->inboundRules = new InboundRules($transport);
+    }
+
     /**
      * Lists the routes of a project, one page at a time.
      *

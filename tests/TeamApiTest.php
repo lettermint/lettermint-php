@@ -24,6 +24,12 @@ use Lettermint\Types\DomainDnsRecordData;
 use Lettermint\Types\DomainListData;
 use Lettermint\Types\DomainMutationResponse;
 use Lettermint\Types\InboundMalwareKind;
+use Lettermint\Types\InboundRule;
+use Lettermint\Types\InboundRuleAction;
+use Lettermint\Types\InboundRuleListResponse;
+use Lettermint\Types\InboundRuleMutationResponse;
+use Lettermint\Types\InboundRuleSender;
+use Lettermint\Types\InboundSenderType;
 use Lettermint\Types\InboundUnmatchedAction;
 use Lettermint\Types\ListProjectApiTokensResponse;
 use Lettermint\Types\ListTeamApiTokensResponse;
@@ -72,6 +78,7 @@ const IDS = [
     'messageId' => 'message?1',
     'projectId' => 'project#1',
     'routeId' => 'route_1',
+    'ruleId' => 'rule/1',
     'suppressionId' => 'suppression_1',
     'userId' => 'user/id',
     'inviteId' => 'invite/1',
@@ -98,6 +105,7 @@ function operationCalls(): array
         'DELETE /projects/{projectId}/report-forwarding' => fn (Lettermint $l) => $l->projects->reportForwarding->delete($ids['projectId']),
         'DELETE /projects/{projectId}/tracking-domain' => fn (Lettermint $l) => $l->projects->trackingDomain->delete($ids['projectId']),
         'DELETE /routes/{routeId}' => fn (Lettermint $l) => $l->routes->delete($ids['routeId']),
+        'DELETE /routes/{routeId}/inbound-rules/{ruleId}' => fn (Lettermint $l) => $l->routes->inboundRules->delete($ids['routeId'], $ids['ruleId']),
         'DELETE /suppressions/{suppressionId}' => fn (Lettermint $l) => $l->suppressions->delete($ids['suppressionId']),
         'DELETE /team/api-tokens/{tokenId}' => fn (Lettermint $l) => $l->team->apiTokens->delete($ids['tokenId']),
         'DELETE /team/invites/{inviteId}' => fn (Lettermint $l) => $l->team->invites->revoke($ids['inviteId']),
@@ -121,6 +129,7 @@ function operationCalls(): array
         'GET /projects/{projectId}/tracking-domain' => fn (Lettermint $l) => $l->projects->trackingDomain->retrieve($ids['projectId']),
         'GET /projects/{projectId}/routes' => fn (Lettermint $l) => $l->routes->list($ids['projectId']),
         'GET /routes/{routeId}' => fn (Lettermint $l) => $l->routes->retrieve($ids['routeId']),
+        'GET /routes/{routeId}/inbound-rules' => fn (Lettermint $l) => $l->routes->inboundRules->list($ids['routeId']),
         'GET /stats' => fn (Lettermint $l) => $l->stats->retrieve(['from' => '2026-01-01', 'to' => '2026-01-31']),
         'GET /suppressions' => fn (Lettermint $l) => $l->suppressions->list(),
         'GET /team' => fn (Lettermint $l) => $l->team->retrieve(),
@@ -137,6 +146,7 @@ function operationCalls(): array
         'GET /webhooks/{webhookId}/deliveries' => fn (Lettermint $l) => $l->webhooks->deliveries->list($ids['webhookId']),
         'GET /webhooks/{webhookId}/deliveries/{deliveryId}' => fn (Lettermint $l) => $l->webhooks->deliveries->retrieve($ids['webhookId'], $ids['deliveryId']),
         'PATCH /messages/{messageId}' => fn (Lettermint $l) => $l->messages->reschedule($ids['messageId'], ['scheduled_at' => '2026-10-01T09:00:00Z']),
+        'PATCH /routes/{routeId}/inbound-rules/{ruleId}' => fn (Lettermint $l) => $l->routes->inboundRules->update($ids['routeId'], $ids['ruleId'], ['action' => 'reject']),
         'POST /analytics' => fn (Lettermint $l) => $l->analytics(['metrics' => ['accepted']]),
         'POST /domains' => fn (Lettermint $l) => $l->domains->create(['domain' => 'example.test']),
         'POST /domains/{domainId}/dkim/rotate' => fn (Lettermint $l) => $l->domains->rotateDkimKey($ids['domainId']),
@@ -154,6 +164,7 @@ function operationCalls(): array
         'POST /projects/{projectId}/rotate-token' => fn (Lettermint $l) => $l->projects->rotateToken($ids['projectId']),
         'POST /projects/{projectId}/tracking-domain/verify' => fn (Lettermint $l) => $l->projects->trackingDomain->verify($ids['projectId']),
         'POST /projects/{projectId}/routes' => fn (Lettermint $l) => $l->routes->create($ids['projectId'], ['name' => 'Inbound', 'route_type' => 'inbound']),
+        'POST /routes/{routeId}/inbound-rules' => fn (Lettermint $l) => $l->routes->inboundRules->create($ids['routeId'], ['action' => 'allow', 'senders' => ['partner.example']]),
         'POST /routes/{routeId}/verify-inbound-domain' => fn (Lettermint $l) => $l->routes->verifyInboundDomain($ids['routeId']),
         'POST /send' => fn (Lettermint $l) => $l->emails->send(['from' => 'a@example.test', 'to' => ['b@example.test'], 'subject' => 'x']),
         'POST /send/batch' => fn (Lettermint $l) => $l->emails->sendBatch([['from' => 'a@example.test', 'to' => ['b@example.test'], 'subject' => 'x']]),
@@ -180,25 +191,6 @@ function operationCalls(): array
     ];
 }
 
-/**
- * Operations in the generated table whose SDK methods the next PR in this
- * stack adds: the inbound rules of a route. That PR removes this list.
- */
-const PENDING_OPERATIONS = [
-    'DELETE /routes/{routeId}/inbound-rules/{ruleId}',
-    'GET /routes/{routeId}/inbound-rules',
-    'PATCH /routes/{routeId}/inbound-rules/{ruleId}',
-    'POST /routes/{routeId}/inbound-rules',
-];
-
-/**
- * @return list<string>
- */
-function coveredOperations(): array
-{
-    return array_values(array_diff(array_keys(Operations::ALL), PENDING_OPERATIONS));
-}
-
 function responseFor(string $key): Response
 {
     $response = Operations::ALL[$key]['response'];
@@ -218,12 +210,11 @@ function responseFor(string $key): Response
 describe('operation coverage', function () {
     it('has an SDK method for every operation in the generated table', function () {
         $calls = array_keys(operationCalls());
-        $operations = coveredOperations();
+        $operations = array_keys(Operations::ALL);
         sort($calls);
         sort($operations);
         expect($calls)->toBe($operations)
-            ->and(Operations::ALL)->toHaveCount(90)
-            ->and(array_diff(PENDING_OPERATIONS, array_keys(Operations::ALL)))->toBe([]);
+            ->and($operations)->toHaveCount(90);
     });
 
     it('calls the operation with the right method, path, token and result type', function (string $key) {
@@ -257,7 +248,7 @@ describe('operation coverage', function () {
             default => expect($result)->toBeInstanceOf(ApiObject::class)
                 ->and(get_class($result))->toBe('Lettermint\\Types\\'.$type),
         };
-    })->with(coveredOperations());
+    })->with(array_keys(Operations::ALL));
 });
 
 describe('request bodies and options', function () {
@@ -1238,6 +1229,130 @@ describe('inbound malware quarantine, unmatched action and complaint rate', func
         'null' => [['complaint_rate' => null], null, true],
         'absent' => [[], null, false],
     ]);
+});
+
+const INBOUND_RULE = [
+    'id' => 'rule_1',
+    'position' => 1,
+    'action' => 'allow',
+    'senders' => [
+        ['type' => 'domain', 'value' => 'partner.example'],
+        ['type' => 'email', 'value' => 'ceo@client.example'],
+    ],
+    'last_matched_at' => null,
+    'created_at' => '2026-12-01T09:00:00Z',
+];
+
+describe('route inbound rules', function () {
+    it('lists the rules of a route in the order they are checked', function () {
+        $second = ['id' => 'rule_2', 'position' => 2, 'action' => 'reject', 'senders' => [['type' => 'domain', 'value' => 'spam.example']], 'last_matched_at' => '2026-12-01T10:00:00Z'] + INBOUND_RULE;
+        [$lettermint, $api] = client(fn () => json(200, ['data' => [INBOUND_RULE, $second]]));
+        $result = $lettermint->routes->inboundRules->list('route/1');
+        expect($result)->toBeInstanceOf(InboundRuleListResponse::class)
+            ->and($result->data)->toHaveCount(2)
+            ->and($result->data[0] ?? null)->toBeInstanceOf(InboundRule::class)
+            ->and($result->data[0]->action ?? null)->toBe(InboundRuleAction::ALLOW)
+            ->and($result->data[0]->senders[0] ?? null)->toBeInstanceOf(InboundRuleSender::class)
+            ->and($result->data[0]->senders[0]->type ?? null)->toBe(InboundSenderType::DOMAIN)
+            ->and($result->data[0]->senders[1]->value ?? null)->toBe('ceo@client.example')
+            ->and($result->data[0]?->last_matched_at)->toBeNull()
+            ->and($result->data[1]->position ?? null)->toBe(2)
+            ->and($result->data[1]->last_matched_at ?? null)->toBe('2026-12-01T10:00:00Z')
+            ->and($api->last()->method)->toBe('GET')
+            ->and($api->last()->url)->toBe(BASE_URL.'/routes/route%2F1/inbound-rules')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers)->not->toHaveKey('x-lettermint-token')
+            ->and($api->last()->rawBody)->toBe('');
+    });
+
+    it('adds a rule, with or without a position', function () {
+        [$lettermint, $api] = client(fn () => json(201, ['data' => INBOUND_RULE, 'message' => 'The inbound rule was added.']));
+        $body = ['action' => InboundRuleAction::ALLOW, 'senders' => ['partner.example', 'ceo@client.example']];
+        $result = $lettermint->routes->inboundRules->create('route/1', $body);
+        expect($result)->toBeInstanceOf(InboundRuleMutationResponse::class)
+            ->and($result->data)->toBeInstanceOf(InboundRule::class)
+            ->and($result->data->id)->toBe('rule_1')
+            ->and($result->data->senders)->toHaveCount(2)
+            ->and($result->message)->toBe('The inbound rule was added.')
+            ->and($api->last()->method)->toBe('POST')
+            ->and($api->last()->url)->toBe(BASE_URL.'/routes/route%2F1/inbound-rules')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers['content-type'])->toBe('application/json')
+            ->and($api->last()->headers)->not->toHaveKey('idempotency-key')
+            ->and($api->last()->rawBody)->toBe('{"action":"allow","senders":["partner.example","ceo@client.example"]}');
+        $lettermint->routes->inboundRules->create('route_1', ['action' => InboundRuleAction::REJECT, 'senders' => ['spam.example'], 'position' => 1]);
+        expect($api->last()->rawBody)->toBe('{"action":"reject","senders":["spam.example"],"position":1}');
+    });
+
+    it('changes a rule with PATCH and sends only the given fields', function () {
+        $changed = ['action' => 'quarantine', 'position' => 2] + INBOUND_RULE;
+        [$lettermint, $api] = client(fn () => json(200, ['data' => $changed, 'message' => 'The inbound rule was updated.']));
+        $result = $lettermint->routes->inboundRules->update('route/1', 'rule/1', ['action' => InboundRuleAction::QUARANTINE, 'position' => 2]);
+        expect($result)->toBeInstanceOf(InboundRuleMutationResponse::class)
+            ->and($result->data->action)->toBe(InboundRuleAction::QUARANTINE)
+            ->and($result->data->position)->toBe(2)
+            ->and($result->message)->toBe('The inbound rule was updated.')
+            ->and($api->last()->method)->toBe('PATCH')
+            ->and($api->last()->url)->toBe(BASE_URL.'/routes/route%2F1/inbound-rules/rule%2F1')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers)->not->toHaveKey('x-lettermint-token')
+            ->and($api->last()->headers['content-type'])->toBe('application/json')
+            ->and($api->last()->headers)->not->toHaveKey('idempotency-key')
+            ->and($api->last()->rawBody)->toBe('{"action":"quarantine","position":2}');
+        $lettermint->routes->inboundRules->update('route_1', 'rule_1', ['senders' => ['new.example']]);
+        expect($api->last()->rawBody)->toBe('{"senders":["new.example"]}');
+        $lettermint->routes->inboundRules->update('route_1', 'rule_1');
+        expect($api->last()->rawBody)->toBe('{}')
+            ->and($api->last()->headers['content-type'])->toBe('application/json');
+    });
+
+    it('deletes a rule', function () {
+        [$lettermint, $api] = client(fn () => json(200, ['message' => 'The inbound rule was deleted.']));
+        $result = $lettermint->routes->inboundRules->delete('route/1', 'rule/1');
+        expect($result)->toBeInstanceOf(MessageResponse::class)
+            ->and($result->message)->toBe('The inbound rule was deleted.')
+            ->and($api->last()->method)->toBe('DELETE')
+            ->and($api->last()->url)->toBe(BASE_URL.'/routes/route%2F1/inbound-rules/rule%2F1')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->rawBody)->toBe('')
+            ->and($api->last()->headers)->not->toHaveKey('content-type');
+    });
+
+    it('throws a ValidationException for a duplicate sender', function () {
+        $errors = ['senders.0' => ['partner.example is already in another allow rule of this route.']];
+        [$lettermint] = client(fn () => json(422, ['message' => 'partner.example is already in another allow rule of this route.', 'errors' => $errors]));
+        $error = thrown(fn () => $lettermint->routes->inboundRules->create('route_1', ['action' => 'allow', 'senders' => ['partner.example']]));
+        expect($error::class)->toBe(ValidationException::class)
+            ->and($error->status)->toBe(422)
+            ->and($error->errors)->toBe($errors);
+        $error = thrown(fn () => $lettermint->routes->inboundRules->update('route_1', 'rule_1', ['senders' => ['partner.example']]));
+        expect($error::class)->toBe(ValidationException::class)
+            ->and($error->status)->toBe(422);
+    });
+
+    it('throws a NotFoundException for an unknown rule', function () {
+        [$lettermint] = client(fn () => json(404, ['message' => 'Not found.']));
+        $error = thrown(fn () => $lettermint->routes->inboundRules->delete('route_1', 'rule_9'));
+        expect($error::class)->toBe(NotFoundException::class)
+            ->and($error->status)->toBe(404);
+    });
+
+    it('rejects an empty route or rule ID before any request', function (string $id) {
+        [$lettermint, $api] = client();
+        expect(fn () => $lettermint->routes->inboundRules->list($id))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.list: routeId must be a non-empty string other than "." and "..".')
+            ->and(fn () => $lettermint->routes->inboundRules->create($id, ['action' => 'allow', 'senders' => ['partner.example']]))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.create: routeId')
+            ->and(fn () => $lettermint->routes->inboundRules->update($id, 'rule_1', ['action' => 'reject']))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.update: routeId')
+            ->and(fn () => $lettermint->routes->inboundRules->update('route_1', $id, ['action' => 'reject']))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.update: ruleId must be a non-empty string other than "." and "..".')
+            ->and(fn () => $lettermint->routes->inboundRules->delete($id, 'rule_1'))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.delete: routeId')
+            ->and(fn () => $lettermint->routes->inboundRules->delete('route_1', $id))
+            ->toThrow(LettermintConfigException::class, 'routes.inboundRules.delete: ruleId')
+            ->and($api->requests)->toBeEmpty();
+    })->with(['', '.', '..']);
 });
 
 describe('query parameters', function () {
