@@ -20,6 +20,7 @@ use Lettermint\Types\WebhookSecretResponse;
  *
  * @phpstan-import-type ListWebhooksQuery from \Lettermint\Types\ApiTypes
  * @phpstan-import-type StoreWebhookData from \Lettermint\Types\ApiTypes
+ * @phpstan-import-type TestWebhookData from \Lettermint\Types\ApiTypes
  * @phpstan-import-type UpdateWebhookData from \Lettermint\Types\ApiTypes
  */
 final class Webhooks extends Resource
@@ -86,11 +87,20 @@ final class Webhooks extends Resource
     }
 
     /**
-     * Sends a `webhook.test` delivery.
+     * Sends a test delivery to the webhook. Without a body (the default), it
+     * sends a `webhook.test` event. Set `event` to one of the webhook's events
+     * to send a sample of that event, with the shape of the real event. Set
+     * `email` to choose the address in it: the recipient of an outbound
+     * message event, the sender of an inbound event, or the suppressed
+     * address of a suppression event (ignored for events without an
+     * address). A sample has `"test": true` and IDs that do not exist in
+     * Lettermint. Invalid input throws a ValidationException (HTTP 422).
+     *
+     * @param  TestWebhookData|null  $body  For example `['event' => WebhookEvent::MESSAGE_DELIVERED, 'email' => 'jane@example.com']`. `null` sends no body; `[]` sends `{}`, which also sends `webhook.test`.
      */
-    public function test(string $webhookId): TestWebhookResponse
+    public function test(string $webhookId, ?array $body = null): TestWebhookResponse
     {
-        return $this->transport->object(TestWebhookResponse::class, 'POST /webhooks/{webhookId}/test', 'webhooks.test', ['webhookId' => $webhookId]);
+        return $this->transport->object(TestWebhookResponse::class, 'POST /webhooks/{webhookId}/test', 'webhooks.test', ['webhookId' => $webhookId], json: $body);
     }
 
     /**
