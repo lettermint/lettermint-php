@@ -10,9 +10,13 @@ use Lettermint\Exceptions\ConflictException;
 use Lettermint\Exceptions\LettermintValidationException;
 use Lettermint\Exceptions\ServerException;
 use Lettermint\Exceptions\UnexpectedResponseException;
+use Lettermint\Exceptions\ValidationException;
 use Lettermint\Lettermint;
 use Lettermint\Tests\Support\FakeApi;
 use Lettermint\Tests\Support\RecordedRequest;
+use Lettermint\Types\IdempotencyConflictReason;
+use Lettermint\Types\IdempotencyError;
+use Lettermint\Types\IdempotencyErrorDetail;
 use Lettermint\Types\SendMailResponse;
 
 function accepted(string $id = 'message_1'): Response
@@ -212,6 +216,22 @@ describe('emails->sendBatch', function () {
         expect($conflict)->toBeInstanceOf(ConflictException::class)
             ->and($conflict->errorCode)->toBe('IDEMPOTENCY_CONFLICT');
     });
+
+    it('exposes why an Idempotency-Key conflicts', function (int $status, array $error, string $class) {
+        [$lettermint] = client(fn () => json($status, ['error' => $error, 'message' => $error['message']]));
+        $thrown = thrown(fn () => $lettermint->emails->send(['from' => 'a@example.test', 'to' => ['b@example.test'], 'subject' => 'x'], idempotencyKey: 'k1'));
+        $body = IdempotencyError::from(is_array($thrown->body) ? $thrown->body : []);
+        expect($thrown::class)->toBe($class)
+            ->and($thrown->errorCode)->toBe($error['code'])
+            ->and($thrown->details)->toBe($error['details'] ?? null)
+            ->and($body->error)->toBeInstanceOf(IdempotencyErrorDetail::class)
+            ->and($body->error->code)->toBe($error['code'])
+            ->and($body->error->details?->reason)->toBe($error['details']['reason'] ?? null)
+            ->and($body->error->details?->outcome_unknown)->toBe($error['details']['outcome_unknown'] ?? null);
+    })->with([
+        'conflict' => [409, ['code' => 'IDEMPOTENCY_CONFLICT', 'message' => 'A request with this key is still being processed.', 'details' => ['reason' => IdempotencyConflictReason::CONCURRENT_IDEMPOTENT_REQUESTS, 'outcome_unknown' => false]], ConflictException::class],
+        'invalid key' => [422, ['code' => 'INVALID_IDEMPOTENCY_KEY', 'message' => 'The Idempotency-Key header is invalid.'], ValidationException::class],
+    ]);
 
     it('requires a JSON list in the response', function () {
         [$lettermint] = client(fn () => json(202, ['message_id' => 'm', 'status' => 'pending']));

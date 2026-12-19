@@ -137,6 +137,22 @@ final class Domains extends Resource
     }
 
     /**
+     * Reactivates an inactive domain. A domain becomes inactive when it is not
+     * verified for 30 days (`deactivated_at` is then set): Lettermint removes
+     * its DKIM records, and the domain cannot send. Reactivation creates two
+     * new DKIM CNAME records for a domain with managed DKIM; update them in
+     * your DNS, because the old targets no longer exist. A domain with a DKIM
+     * TXT record keeps its record. The domain then starts verification again,
+     * with a new 30 days. Calling this for an active domain changes nothing.
+     * A domain that cannot be reactivated throws a ValidationException
+     * (HTTP 422, `DOMAIN_REACTIVATION_UNAVAILABLE`).
+     */
+    public function reactivate(string $domainId): DomainMutationResponse
+    {
+        return $this->transport->object(DomainMutationResponse::class, 'POST /domains/{domainId}/reactivate', 'domains.reactivate', ['domainId' => $domainId]);
+    }
+
+    /**
      * Replaces the projects that may send from the domain.
      *
      * @param  UpdateDomainProjectsData  $body
