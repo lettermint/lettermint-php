@@ -169,7 +169,7 @@ final class Transport
     {
         $operation = Operations::ALL[$key];
         $cursorParam = $operation['pagination']['cursorParam'] ?? null;
-        if ($cursorParam === null) {
+        if (! is_string($cursorParam)) {
             throw new \LogicException("{$key} is not cursor-paginated.");
         }
         $this->useTeamToken($label, self::auth($key));
