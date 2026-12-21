@@ -270,7 +270,7 @@ $html = $lettermint->messages->html('message-id');
 
 | Property | Methods |
 | --- | --- |
-| `domains` | `list`, `iterate`, `create`, `retrieve`, `delete`, `verifyDnsRecords`, `verifyDnsRecord`, `updateProjects`, `startDkimUpgrade`, `cancelDkimUpgrade`, `activateDkimUpgrade`, `rotateDkimKey` |
+| `domains` | `list`, `iterate`, `create`, `retrieve`, `delete`, `verifyDnsRecords`, `verifyDnsRecord`, `updateProjects`, `reactivate`, `startDkimUpgrade`, `cancelDkimUpgrade`, `activateDkimUpgrade`, `rotateDkimKey` |
 | `messages` | `list`, `iterate`, `retrieve`, `events`, `iterateEvents`, `source`, `html`, `text`, `reschedule`, `cancel`, `resend`, `process` |
 | `projects` | `list`, `iterate`, `create`, `retrieve`, `update`, `delete`, `rotateToken` |
 | `projects->reportForwarding` | `retrieve`, `update`, `delete`, `verify`, `resendCode` |
@@ -287,6 +287,16 @@ $html = $lettermint->messages->html('message-id');
 | `webhooks` | `list`, `iterate`, `create`, `retrieve`, `update`, `delete`, `test`, `regenerateSecret` |
 | `webhooks->deliveries` | `list($webhookId)`, `iterate($webhookId)`, `retrieve($webhookId, $deliveryId)`, `retry($webhookId, $deliveryId)` |
 | (root) | `ping`, `analytics`, `analyticsPages`, `blockedFileTypes` |
+
+A domain that is not verified for 30 days becomes inactive: `deactivated_at` is set, Lettermint removes its DKIM records, the domain cannot send, and verifying its DNS records throws a `ConflictException` (409, `DOMAIN_INACTIVE`). `domains->reactivate()` starts verification again, with a new 30 days. For a domain with managed DKIM it creates two new DKIM CNAME records: update them in your DNS, because the old targets no longer exist. A domain with a DKIM TXT record keeps its record. Calling it for an active domain changes nothing. A domain that cannot be reactivated throws a `ValidationException` (422, `DOMAIN_REACTIVATION_UNAVAILABLE`):
+
+```php
+$domain = $lettermint->domains->retrieve('domain-id');
+if ($domain->deactivated_at !== null) {
+    $domain = $lettermint->domains->reactivate('domain-id')->data;
+    // update the DKIM CNAME records in $domain->dns_records in your DNS, then verify them
+}
+```
 
 `domains->startDkimUpgrade()` moves a domain with a DKIM TXT record (`dkim_mode` `legacy_txt`) to managed DKIM. The domain's `dns_records` then list two new DKIM CNAME records with `verification_scope` `migration`; add them to your DNS, and the old TXT record keeps signing in the meantime. `dkim_transition` shows where the upgrade is. When its `state` is `ready_to_activate`, `activateDkimUpgrade()` starts a grace period in which both keys are published; the upgrade completes at `completes_after`, after which you can remove the TXT record. `cancelDkimUpgrade()` stops an upgrade before its grace period. `rotateDkimKey()` replaces the key of a managed DKIM domain early, without DNS changes (Lettermint also rotates keys on a schedule). A domain that is not in the right state throws a `ValidationException` (422):
 

@@ -23,6 +23,9 @@ use Lettermint\Types\TeamApiToken;
 use Lettermint\Types\TeamApiTokenCreatedResponse;
 use Lettermint\Types\TeamInviteData;
 use Lettermint\Types\TeamRoleData;
+use Lettermint\Types\WebhookMutationResponse;
+use Lettermint\Types\WebhookScope;
+use Lettermint\Types\WebhookSecretResponse;
 use Lettermint\Webhook;
 
 use function PHPStan\Testing\assertType;
@@ -130,6 +133,14 @@ function lettermintTypeAssertions(Lettermint $lettermint): void
     assertType(DomainMutationResponse::class, $lettermint->domains->cancelDkimUpgrade('d'));
     assertType(DomainMutationResponse::class, $lettermint->domains->activateDkimUpgrade('d'));
     assertType(DomainMutationResponse::class, $lettermint->domains->rotateDkimKey('d'));
+    $reactivated = $lettermint->domains->reactivate('d');
+    assertType(DomainMutationResponse::class, $reactivated);
+    assertType('string|null', $reactivated->data->deactivated_at);
+    assertType('string|null', $lettermint->domains->list()->data[0]->deactivated_at);
+    $created = $lettermint->domains->create(['domain' => 'acme.com', 'dkim_selector_prefix' => 'acme']);
+    assertType('string|null', $created->dkim_selector_prefix);
+    assertType(WebhookSecretResponse::class, $lettermint->webhooks->create(['name' => 'Hook', 'url' => 'https://example.test/hook', 'events' => ['message.sent'], 'scope' => WebhookScope::EXCEPT_PROJECTS, 'project_ids' => ['p']]));
+    assertType(WebhookMutationResponse::class, $lettermint->webhooks->update('w', ['scope' => WebhookScope::EXCEPT_ROUTES, 'route_ids' => ['r']]));
     $tracking = $lettermint->projects->trackingDomain->retrieve('p');
     assertType(ProjectTrackingDomain::class, $tracking);
     assertType('string|null', $tracking->domain);

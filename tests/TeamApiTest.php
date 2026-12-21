@@ -70,7 +70,9 @@ use Lettermint\Types\TeamMemberProjectAccessData;
 use Lettermint\Types\TeamRoleData;
 use Lettermint\Types\WebhookDeliveryData;
 use Lettermint\Types\WebhookDeliveryListData;
+use Lettermint\Types\WebhookDeliveryStatus;
 use Lettermint\Types\WebhookListData;
+use Lettermint\Types\WebhookScope;
 
 const IDS = [
     'domainId' => 'domain/1',
@@ -86,6 +88,14 @@ const IDS = [
     'tokenId' => 'token/1',
     'webhookId' => 'webhook_1',
     'deliveryId' => 'delivery_1',
+];
+
+/**
+ * Operations with an optional request body that operationCalls() calls without
+ * one, so that no body is sent.
+ */
+const CALLS_WITHOUT_OPTIONAL_BODY = [
+    'POST /webhooks/{webhookId}/test',
 ];
 
 /**
@@ -154,6 +164,7 @@ function operationCalls(): array
         'POST /domains/{domainId}/dkim/upgrade/activate' => fn (Lettermint $l) => $l->domains->activateDkimUpgrade($ids['domainId']),
         'POST /domains/{domainId}/dns-records/verify' => fn (Lettermint $l) => $l->domains->verifyDnsRecords($ids['domainId']),
         'POST /domains/{domainId}/dns-records/{recordId}/verify' => fn (Lettermint $l) => $l->domains->verifyDnsRecord($ids['domainId'], $ids['recordId']),
+        'POST /domains/{domainId}/reactivate' => fn (Lettermint $l) => $l->domains->reactivate($ids['domainId']),
         'POST /messages/{messageId}/cancel' => fn (Lettermint $l) => $l->messages->cancel($ids['messageId']),
         'POST /messages/{messageId}/process' => fn (Lettermint $l) => $l->messages->process($ids['messageId']),
         'POST /messages/{messageId}/resend' => fn (Lettermint $l) => $l->messages->resend($ids['messageId']),
@@ -214,7 +225,10 @@ describe('operation coverage', function () {
         sort($calls);
         sort($operations);
         expect($calls)->toBe($operations)
-            ->and($operations)->toHaveCount(90);
+            ->and($operations)->toHaveCount(91);
+        foreach (CALLS_WITHOUT_OPTIONAL_BODY as $key) {
+            expect(Operations::ALL[$key]['request']['required'] ?? null)->toBeFalse();
+        }
     });
 
     it('calls the operation with the right method, path, token and result type', function (string $key) {
@@ -234,7 +248,7 @@ describe('operation coverage', function () {
             expect($request->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
                 ->and($request->headers)->not->toHaveKey('x-lettermint-token');
         }
-        if ($operation['request'] !== null) {
+        if ($operation['request'] !== null && ! in_array($key, CALLS_WITHOUT_OPTIONAL_BODY, true)) {
             expect($request->headers['content-type'])->toBe('application/json');
         } else {
             expect($request->rawBody)->toBe('')
@@ -1008,6 +1022,105 @@ describe('DKIM upgrade and rotation', function () {
         }
         expect($api->requests)->toBeEmpty();
     })->with(['', '.', '..']);
+});
+
+describe('domain reactivation', function () {
+    it('reactivates a domain without a body', function () {
+        $reactivated = ['deactivated_at' => null, 'status' => 'pending_verification'] + DKIM_DOMAIN;
+        [$lettermint, $api] = client(fn () => json(200, ['data' => $reactivated, 'message' => 'The domain was reactivated.']));
+        $result = $lettermint->domains->reactivate('domain/1');
+        expect($result)->toBeInstanceOf(DomainMutationResponse::class)
+            ->and($result->message)->toBe('The domain was reactivated.')
+            ->and($result->data)->toBeInstanceOf(DomainData::class)
+            ->and($result->data->deactivated_at)->toBeNull()
+            ->and($result->data->has('deactivated_at'))->toBeTrue()
+            ->and($result->data->dns_records[0] ?? null)->toBeInstanceOf(DomainDnsRecordData::class)
+            ->and($api->requests)->toHaveCount(1)
+            ->and($api->last()->method)->toBe('POST')
+            ->and($api->last()->url)->toBe(BASE_URL.'/domains/domain%2F1/reactivate')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers)->not->toHaveKey('x-lettermint-token')
+            ->and($api->last()->rawBody)->toBe('')
+            ->and($api->last()->headers)->not->toHaveKey('content-type')
+            ->and($api->last()->headers)->not->toHaveKey('idempotency-key');
+    });
+
+    it('throws a ValidationException when the domain cannot be reactivated', function () {
+        [$lettermint] = client(fn () => json(422, ['error' => ['code' => 'DOMAIN_REACTIVATION_UNAVAILABLE', 'message' => 'This domain cannot be reactivated.']]));
+        $error = thrown(fn () => $lettermint->domains->reactivate('domain_1'));
+        expect($error::class)->toBe(ValidationException::class)
+            ->and($error->status)->toBe(422)
+            ->and($error->errorCode)->toBe('DOMAIN_REACTIVATION_UNAVAILABLE')
+            ->and($error->getMessage())->toBe('This domain cannot be reactivated.');
+    });
+
+    it('throws a NotFoundException for an unknown domain', function () {
+        [$lettermint] = client(fn () => json(404, ['error' => ['code' => 'RESOURCE_NOT_FOUND', 'message' => 'Domain not found.']]));
+        expect(thrown(fn () => $lettermint->domains->reactivate('missing'))::class)->toBe(NotFoundException::class);
+    });
+
+    it('throws a ConflictException when the DNS records of an inactive domain are verified', function () {
+        [$lettermint] = client(fn () => json(409, ['error' => ['code' => 'DOMAIN_INACTIVE', 'message' => 'Reactivate the domain first.']]));
+        foreach ([fn () => $lettermint->domains->verifyDnsRecords('domain_1'), fn () => $lettermint->domains->verifyDnsRecord('domain_1', 'record_1')] as $call) {
+            $error = thrown($call);
+            expect($error::class)->toBe(ConflictException::class)
+                ->and($error->status)->toBe(409)
+                ->and($error->errorCode)->toBe('DOMAIN_INACTIVE');
+        }
+    });
+
+    it('reads when a domain became inactive, and its DKIM selector prefix', function () {
+        $inactive = ['deactivated_at' => '2026-12-01T00:00:00Z', 'dkim_selector_prefix' => 'acme'] + DKIM_DOMAIN;
+        $legacy = DKIM_DOMAIN;
+        [$lettermint] = client(fn () => json(200, ['data' => [
+            ['id' => 'domain_1', 'domain' => 'acme.com', 'deactivated_at' => '2026-12-01T00:00:00Z'],
+            ['id' => 'domain_2', 'domain' => 'example.com'],
+        ], 'next_cursor' => null]));
+        $domain = DomainData::from($inactive);
+        $page = $lettermint->domains->list();
+        expect($domain->deactivated_at)->toBe('2026-12-01T00:00:00Z')
+            ->and($domain->dkim_selector_prefix)->toBe('acme')
+            ->and(DomainData::from($legacy)->deactivated_at)->toBeNull()
+            ->and(DomainData::from($legacy)->has('deactivated_at'))->toBeFalse()
+            ->and(DomainData::from($legacy)->dkim_selector_prefix)->toBeNull()
+            ->and($page->data[0])->toBeInstanceOf(DomainListData::class)
+            ->and($page->data[0]->deactivated_at)->toBe('2026-12-01T00:00:00Z')
+            ->and($page->data[1]->deactivated_at)->toBeNull();
+    });
+
+    it('sends a DKIM selector prefix when a domain is created', function () {
+        [$lettermint, $api] = client(fn () => json(201, ['dkim_selector_prefix' => 'acme'] + DKIM_DOMAIN));
+        $domain = $lettermint->domains->create(['domain' => 'acme.com', 'dkim_selector_prefix' => 'acme']);
+        expect($api->last()->json())->toBe(['domain' => 'acme.com', 'dkim_selector_prefix' => 'acme'])
+            ->and($domain->dkim_selector_prefix)->toBe('acme');
+        $lettermint->domains->create(['domain' => 'acme.com']);
+        expect($api->last()->json())->toBe(['domain' => 'acme.com']);
+    });
+
+    it('rejects an empty domain ID before any request', function (string $id) {
+        [$lettermint, $api] = client();
+        expect(fn () => $lettermint->domains->reactivate($id))
+            ->toThrow(LettermintConfigException::class, 'domains.reactivate: domainId must be a non-empty string other than "." and "..".')
+            ->and($api->requests)->toBeEmpty();
+    })->with(['', '.', '..']);
+});
+
+describe('webhook scopes and delivery status', function () {
+    it('sends the except_projects and except_routes scopes when a webhook is created or updated', function () {
+        [$lettermint, $api] = client(fn () => json(200, ['data' => ['id' => 'webhook_1', 'scope' => 'except_projects']]));
+        $create = ['name' => 'Hook', 'url' => 'https://example.test/hook', 'events' => ['message.sent'], 'scope' => WebhookScope::EXCEPT_PROJECTS, 'project_ids' => ['project_1']];
+        $lettermint->webhooks->create($create);
+        expect($api->last()->json())->toBe($create);
+        $update = ['scope' => WebhookScope::EXCEPT_ROUTES, 'route_ids' => ['route_1', 'route_2']];
+        $lettermint->webhooks->update('webhook_1', $update);
+        expect($api->last()->json())->toBe($update)
+            ->and(WebhookScope::VALUES)->toContain('except_projects', 'except_routes');
+    });
+
+    it('reads a delivery that failed with a connection error', function () {
+        $delivery = WebhookDeliveryData::from(['id' => 'd1', 'status' => 'connection_error']);
+        expect($delivery->status)->toBe(WebhookDeliveryStatus::CONNECTION_ERROR);
+    });
 });
 
 const TRACKING_DOMAIN = [
