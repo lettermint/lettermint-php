@@ -68,9 +68,11 @@ use Lettermint\Types\TeamInviteDataRole;
 use Lettermint\Types\TeamMemberData;
 use Lettermint\Types\TeamMemberProjectAccessData;
 use Lettermint\Types\TeamRoleData;
+use Lettermint\Types\TestWebhookResponse;
 use Lettermint\Types\WebhookDeliveryData;
 use Lettermint\Types\WebhookDeliveryListData;
 use Lettermint\Types\WebhookDeliveryStatus;
+use Lettermint\Types\WebhookEvent;
 use Lettermint\Types\WebhookListData;
 use Lettermint\Types\WebhookScope;
 
@@ -1101,6 +1103,58 @@ describe('domain reactivation', function () {
         [$lettermint, $api] = client();
         expect(fn () => $lettermint->domains->reactivate($id))
             ->toThrow(LettermintConfigException::class, 'domains.reactivate: domainId must be a non-empty string other than "." and "..".')
+            ->and($api->requests)->toBeEmpty();
+    })->with(['', '.', '..']);
+});
+
+describe('webhook test samples', function () {
+    it('sends a webhook.test delivery without a body', function () {
+        [$lettermint, $api] = client(fn () => json(200, ['message' => 'Test webhook dispatched.', 'delivery_id' => 'delivery_1']));
+        $result = $lettermint->webhooks->test('webhook/1');
+        expect($result)->toBeInstanceOf(TestWebhookResponse::class)
+            ->and($result->message)->toBe('Test webhook dispatched.')
+            ->and($result->delivery_id)->toBe('delivery_1')
+            ->and($api->requests)->toHaveCount(1)
+            ->and($api->last()->method)->toBe('POST')
+            ->and($api->last()->url)->toBe(BASE_URL.'/webhooks/webhook%2F1/test')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers)->not->toHaveKey('x-lettermint-token')
+            ->and($api->last()->rawBody)->toBe('')
+            ->and($api->last()->headers)->not->toHaveKey('content-type');
+        $lettermint->webhooks->test('webhook/1', null);
+        expect($api->last()->rawBody)->toBe('')
+            ->and($api->last()->headers)->not->toHaveKey('content-type');
+    });
+
+    it('sends a sample of an event, with or without an email address', function (array $body, string $json) {
+        [$lettermint, $api] = client(fn () => json(200, ['message' => 'Test webhook dispatched.', 'delivery_id' => 'delivery_1']));
+        $result = $lettermint->webhooks->test('webhook_1', $body);
+        expect($result)->toBeInstanceOf(TestWebhookResponse::class)
+            ->and($api->last()->method)->toBe('POST')
+            ->and($api->last()->url)->toBe(BASE_URL.'/webhooks/webhook_1/test')
+            ->and($api->last()->headers['authorization'])->toBe('Bearer '.TEAM_TOKEN)
+            ->and($api->last()->headers['content-type'])->toBe('application/json')
+            ->and($api->last()->rawBody)->toBe($json);
+    })->with([
+        'event and email' => [['event' => WebhookEvent::MESSAGE_DELIVERED, 'email' => 'jane@example.test'], '{"event":"message.delivered","email":"jane@example.test"}'],
+        'event only' => [['event' => WebhookEvent::INBOUND_REJECTED], '{"event":"inbound.rejected"}'],
+        'email null' => [['event' => WebhookEvent::MESSAGE_SENT, 'email' => null], '{"event":"message.sent","email":null}'],
+        'email only' => [['email' => 'jane@example.test'], '{"email":"jane@example.test"}'],
+        'empty body' => [[], '{}'],
+    ]);
+
+    it('throws a ValidationException for an event the webhook does not send', function () {
+        [$lettermint] = client(fn () => json(422, ['message' => 'The selected event is invalid.', 'errors' => ['event' => ['The selected event is invalid.']]]));
+        $error = thrown(fn () => $lettermint->webhooks->test('webhook_1', ['event' => WebhookEvent::MESSAGE_HARD_BOUNCED]));
+        expect($error::class)->toBe(ValidationException::class)
+            ->and($error->status)->toBe(422)
+            ->and($error->errors)->toBe(['event' => ['The selected event is invalid.']]);
+    });
+
+    it('rejects an empty webhook ID before any request', function (string $id) {
+        [$lettermint, $api] = client();
+        expect(fn () => $lettermint->webhooks->test($id, ['event' => WebhookEvent::MESSAGE_SENT]))
+            ->toThrow(LettermintConfigException::class, 'webhooks.test: webhookId must be a non-empty string other than "." and "..".')
             ->and($api->requests)->toBeEmpty();
     })->with(['', '.', '..']);
 });

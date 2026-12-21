@@ -405,6 +405,18 @@ $role = $lettermint->team->createRole([
 $lettermint->team->deleteRole($role->id, ['replacement_role_id' => 'other-role-id']);
 ```
 
+`webhooks->test()` sends a test delivery to a webhook. Without a body it sends a `webhook.test` event. Pass `event` to send a sample of one of the webhook's events instead, with the shape of the real event, and `email` to choose the address in it (the recipient of an outbound message event, the sender of an inbound event, or the suppressed address of a suppression event). A sample has `"test": true` and IDs that do not exist in Lettermint:
+
+```php
+use Lettermint\Types\WebhookEvent;
+
+$lettermint->webhooks->test('webhook-id'); // webhook.test
+$lettermint->webhooks->test('webhook-id', [
+    'event' => WebhookEvent::MESSAGE_DELIVERED,
+    'email' => 'jane@example.com',
+]);
+```
+
 `webhooks->deliveries->retry()` sends a delivery's original payload to the webhook again now; when the delivery cannot be retried, it throws a `ConflictException` whose `errorCode` says why.
 
 ### Responses
